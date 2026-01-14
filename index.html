@@ -1,0 +1,119 @@
+
+!--
+Full-stack demo: Google Maps + realtime shared pins + persistent storage
+Front-end (this file) + Node.js backend (server.js) using Express + Socket.IO + SQLite.
+See below for server.js and package.json. Host both on the same origin for simplest CORS.
+-->
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bus Route Map Tool – Realtime</title>
+  <style>
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji"; }
+    #controls { padding: 10px; background: #f6f7fb; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    #map { height: calc(100vh - 64px); width: 100%; }
+    .pill { padding:6px 10px; background:#eef; border-radius:999px; font-size:12px; }
+    label { font-size: 14px; }
+    input[type="email"]{ padding:6px 8px; }
+  </style>
+</head>
+<body>
+  <div id="controls">
+    <label>Email: <input type="email" id="email" placeholder="you@city.gov" required></label>
+    <label>Pin Color: <input type="color" id="color" value="#ff0000"></label>
+    <button id="pinBtn">Enable Pin Mode</button>
+    <span class="pill" id="status">Disconnected</span>
+  </div>
+  <div id="map"></div>
+
+  <!-- Socket.IO client (CDN) for cross-origin use; if serving same origin, /socket.io/socket.io.js also works. -->
+  https://cdn.socket.io/4.7.5/socket.io.min.js
+  <script>
+    const BACKEND_URL = window.location.origin; // change if front-end is hosted separately
+
+    let map, pinMode=false, userEmail='', pinColor='#ff0000';
+    let socket; // realtime
+    const markers=[];
+
+    function qs(id){ return document.getElementById(id); }
+
+    function connectSocket(){
+      socket = io(BACKEND_URL, { transports:["websocket"], withCredentials: false });
+      socket.on("connect", ()=> qs('status').textContent = 'Connected');
+      socket.on("disconnect", ()=> qs('status').textContent = 'Disconnected');
+
+      // Receive new pins from others
+      socket.on('pin:created', (pin)=> addMarker(pin));
+    }
+
+    async function loadExistingPins(){
+      const res = await fetch(`${BACKEND_URL}/api/pins`);
+      const data = await res.json();
+      data.forEach(addMarker);
+    }
+
+    function addMarker(pin){
+      const position = { lat: Number(pin.lat), lng: Number(pin.lng) };
+      const marker = new google.maps.Marker({
+        position, map,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          scale: 8,
+          fillColor: pin.color || '#ff0000',
+          fillOpacity: 1,
+          strokeWeight: 1
+        }
+      });
+      const info = new google.maps.InfoWindow({
+        content: `<b>${pin.email || 'unknown'}</b><br>${pin.comment || ''}`
+      });
+      marker.addListener('click', ()=> info.open(map, marker));
+      markers.push(marker);
+    }
+
+    function initMap(){
+      map = new google.maps.Map(document.getElementById('map'), {
+        center: { lat: 32.9482, lng: -96.7297 }, // Richardson, TX
+        zoom: 13
+      });
+
+      // Example bus route polyline (replace with real GTFS/GeoJSON if available)
+      const busRouteCoords = [
+        { lat: 32.9482, lng: -96.7297 },
+        { lat: 32.9550, lng: -96.7500 },
+        { lat: 32.9600, lng: -96.7700 }
+      ];
+      new google.maps.Polyline({ path: busRouteCoords, geodesic:true, strokeColor:'#0066ff', strokeOpacity:1, strokeWeight:4 }).setMap(map);
+
+      map.addListener('click', (e)=>{
+        if(!pinMode) return;
+        const comment = prompt('Enter your comment:');
+        if(!comment) return;
+        const payload = {
+          email: userEmail,
+          color: pinColor,
+          lat: e.latLng.lat(),
+          lng: e.latLng.lng(),
+          comment
+        };
+        // Emit to server; server persists + broadcasts back as pin:created
+        socket.emit('pin:create', payload);
+      });
+
+      connectSocket();
+      loadExistingPins();
+    }
+
+    // UI events
+    qs('pinBtn').addEventListener('click', ()=>{
+      userEmail = qs('email').value.trim();
+      pinColor = qs('color').value;
+      if(!userEmail){ alert('Please enter your email'); return; }
+      pinMode = true; alert('Click on the map to add pins');
+    });
+  </script>
+  <script async defer src="https://maps.googleapis.com/maps/api/js?key=YOUR_GOOGLE_MAPS_API_KEY&callback=initMap"></script>
+</body>
+</html>
